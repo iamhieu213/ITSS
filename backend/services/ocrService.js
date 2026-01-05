@@ -8,9 +8,8 @@ export const performOcrFromImage = async (
   mimeType = "image/png"
 ) => {
   try {
-    // 👇 ĐỔI MODEL Ở ĐÂY
     const model = genAI.getGenerativeModel({
-      model: "gemini-2.5-flash", // hoặc "gemini-2.0-flash" nếu account bạn chưa có 2.5
+      model: "gemini-2.5-flash", 
     });
 
     const base64Image = imageBuffer.toString("base64");
