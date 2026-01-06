@@ -141,6 +141,36 @@
   overflow-y: auto;
 }
 
+.split-view-container {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 20px;
+}
+
+.split-view-header {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.close-split-view {
+  background-color: #f0f0f0;
+  border: 1px solid #ccc;
+  border-radius: 6px;
+  padding: 8px 16px;
+  cursor: pointer;
+  font-size: 13px;
+  color: #555;
+  transition: all 0.2s ease;
+  font-weight: 500;
+}
+
+.close-split-view:hover {
+  background-color: #e0e0e0;
+  border-color: #999;
+  color: #333;
+}
+
 .document-editor:focus {
   border-color: #333;
   box-shadow: 0 0 0 2px rgba(51, 51, 51, 0.1);

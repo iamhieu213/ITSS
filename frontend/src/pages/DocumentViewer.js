@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { translateAPI, translationHistoryAPI } from '../services/api';
 import './DocumentViewer.css';
+import TranslationSplitView from '../components/TranslationSplitView';
 
 const DocumentViewer = () => {
   const { id } = useParams();
@@ -13,7 +14,7 @@ const DocumentViewer = () => {
   const [selectedFile, setSelectedFile] = useState(null);
   const [imagePreview, setImagePreview] = useState(null);
   const [isImageTranslating, setIsImageTranslating] = useState(false);
-  const [imageTranslation, setImageTranslation] = useState(null);
+
   const [showAccountMenu, setShowAccountMenu] = useState(false);
   const [activeTool, setActiveTool] = useState('translate');
   const [currentDocument, setCurrentDocument] = useState(null);
@@ -36,8 +37,7 @@ const DocumentViewer = () => {
     loading: false,
     error: '',
   });
-  const [provider, setProvider] = useState('gemini');
-  const [isSaving, setIsSaving] = useState(false);
+  const [provider] = useState('gemini');
   const [saveMessage, setSaveMessage] = useState('');
   const [fileErrorMessage, setFileErrorMessage] = useState('');
   const [showGoogleTranslate, setShowGoogleTranslate] = useState(false);
@@ -46,10 +46,18 @@ const DocumentViewer = () => {
   const [isGoogleTranslating, setIsGoogleTranslating] = useState(false);
   const [googleTranslateError, setGoogleTranslateError] = useState('');
   const googleTranslateTimeoutRef = useRef(null);
+  const translationResultRef = useRef(null);
+  
+  // Sync ref with state for unmount saving
+  useEffect(() => {
+    translationResultRef.current = translationResult;
+  }, [translationResult]);
+  /* 
   const providerOptions = [
     { value: 'gemini', label: 'Gemini' },
     { value: 'google', label: 'Google' },
   ];
+  */
   
   const accessToken = useMemo(() => localStorage.getItem('accessToken'), []);
 
@@ -110,8 +118,8 @@ const DocumentViewer = () => {
         return;
       }
 
-      const parentRect = mainTextRef.current.getBoundingClientRect();
-      const rect = range.getBoundingClientRect();
+      // const parentRect = mainTextRef.current.getBoundingClientRect();
+      // const rect = range.getBoundingClientRect();
 
       setSelectedText(text);
       setDictionaryPopup({
@@ -146,9 +154,14 @@ const DocumentViewer = () => {
         const document = res.data?.find(item => item._id === id);
         if (document) {
           setCurrentDocument(document);
-          // Hiển thị translatedText nếu có, nếu không thì hiển thị sourceText
-          const textToShow = document.translatedText || document.sourceText || '';
-          setDocumentText(textToShow);
+          setDocumentText(document.sourceText || '');
+          
+          // Luôn khởi tạo translationResult để hiện 2 màn hình
+          setTranslationResult({
+            originalText: document.sourceText || '',
+            translatedText: document.translatedText || '',
+            option: 'translate'
+          });
         }
       } catch (error) {
         console.error('Load document error:', error);
@@ -164,11 +177,13 @@ const DocumentViewer = () => {
   useEffect(() => {
     return () => {
       // Lưu text ngay khi back ra (không đợi timeout)
-      const currentText = mainTextRef.current?.innerText?.trim() || documentText.trim();
-      if (accessToken && currentText && id && currentDocument) {
-        // Lưu ngay lập tức, không đợi timeout
+      const latestResult = translationResultRef.current;
+      
+      if (accessToken && id && latestResult) {
+        // Lưu cả 2 trường để đảm bảo không bị mất dữ liệu
         translationHistoryAPI.update(accessToken, id, {
-          translatedText: currentText,
+          sourceText: latestResult.originalText,
+          translatedText: latestResult.translatedText,
         }).catch(error => {
           console.error('Save on unmount error:', error);
         });
@@ -181,25 +196,34 @@ const DocumentViewer = () => {
         clearTimeout(googleTranslateTimeoutRef.current);
       }
     };
-  }, [id, currentDocument, accessToken, documentText]);
+  }, [id, accessToken]);
 
-  const handleEditorInput = (event) => {
-    const newText = event.currentTarget.innerText;
+  const handleOriginalChange = (newText) => {
+    setTranslationResult(prev => ({ ...prev, originalText: newText }));
     setDocumentText(newText);
-    
+    triggerAutoSave(newText, translationResult?.translatedText);
+  };
+
+  const handleTranslatedChange = (newText) => {
+    setTranslationResult(prev => ({ ...prev, translatedText: newText }));
+    triggerAutoSave(translationResult?.originalText, newText);
+  };
+
+  const triggerAutoSave = (source, translated) => {
     // Tự động lưu sau 2 giây người dùng dừng gõ
     if (autoSaveTimeoutRef.current) {
       clearTimeout(autoSaveTimeoutRef.current);
     }
     
     autoSaveTimeoutRef.current = setTimeout(async () => {
-      if (!accessToken || !newText.trim()) return;
+      if (!accessToken || (!source?.trim() && !translated?.trim())) return;
       
       // Nếu đang chỉnh sửa document có sẵn, cập nhật nó
       if (id && currentDocument) {
         try {
           await translationHistoryAPI.update(accessToken, id, {
-            translatedText: newText,
+            sourceText: source,
+            translatedText: translated,
           });
           setSaveMessage('自動保存しました');
           setTimeout(() => setSaveMessage(''), 2000);
@@ -207,8 +231,13 @@ const DocumentViewer = () => {
           console.error('Auto-save error:', error);
         }
       }
-      // Không tự động tạo mới khi không có document - chỉ cập nhật document hiện có
     }, 2000);
+  };
+
+  const handleEditorInput = (event) => {
+    // Legacy support if editor is still used somewhere
+    const newText = event.currentTarget.innerText;
+    handleOriginalChange(newText);
   };
 
   // Xử lý Google Translate input với debounce
@@ -233,7 +262,7 @@ const DocumentViewer = () => {
         // Thử dùng Google Translate trước
         let result;
         let usedFallback = false;
-        let usedProvider = 'google';
+        // let usedProvider = 'google';
         try {
           // Không lưu history cho Google Translate panel
           result = await translateAPI.translateText(text, 'auto', 'vi', 'translate', 'google', false);
@@ -241,7 +270,7 @@ const DocumentViewer = () => {
           // Nếu Google Translate không khả dụng, fallback sang Gemini
           console.warn('Google Translate not available, using Gemini:', googleError.message);
           usedFallback = true;
-          usedProvider = 'gemini';
+          // usedProvider = 'gemini';
           // Không lưu history cho Gemini fallback trong Google panel
           result = await translateAPI.translateText(text, 'auto', 'vi', 'translate', 'gemini', false);
         }
@@ -287,8 +316,8 @@ const DocumentViewer = () => {
 
       const result = await translateAPI.translateText(textToTranslate, 'auto', toLang, mode, provider, saveHistory);
       setTranslationResult({
-        original: textToTranslate,
-        translated: result.data.translatedText,
+        originalText: textToTranslate,
+        translatedText: result.data.translatedText,
         option: option,
       });
       
@@ -336,7 +365,6 @@ const DocumentViewer = () => {
         event.target.value = '';
         setSelectedFile(null);
         setImagePreview(null);
-        setImageTranslation(null);
         setFileErrorMessage('ファイルサイズは最大30MBまでです。30MB未満のファイルを選択してください。');
         return;
       }
@@ -348,7 +376,6 @@ const DocumentViewer = () => {
       } else {
         setImagePreview(null);
       }
-      setImageTranslation(null);
     }
   };
 
@@ -514,20 +541,26 @@ const DocumentViewer = () => {
 
       if (isImage) {
         const result = await translateAPI.translateImage(selectedFile, 'auto', 'vi', provider);
-        setImageTranslation(result.data);
         if (result.data?.ocrText) {
           setDocumentText(result.data.ocrText);
+          // Hiển thị song song OCR và bản dịch
+          setTranslationResult({
+            originalText: result.data.ocrText,
+            translatedText: result.data.translatedText,
+            option: 'translate'
+          });
         }
       } else {
         const result = await translateAPI.translateFile(selectedFile, 'auto', 'vi', mode, provider);
-        setImageTranslation({
-          translatedText: result.data.translatedText,
-          translateProvider: result.data.provider,
-          from: result.data.from,
-          to: result.data.to,
-        });
         if (result.data?.translatedText) {
-          setDocumentText(result.data.translatedText);
+          // Hiển thị song song bản gốc và bản dịch
+          setTranslationResult({
+            originalText: result.data.originalText,
+            translatedText: result.data.translatedText,
+            option: 'translate'
+          });
+          // Cập nhật text vùng soạn thảo bằng bản gốc để người dùng có thể sửa nếu muốn
+          setDocumentText(result.data.originalText || '');
         }
       }
     } catch (error) {
@@ -646,30 +679,14 @@ const DocumentViewer = () => {
             </div>
           </div>
 
-          {translationResult && (
-            <div className="translation-result">
-              <div className="translation-label">
-                {translationResult.option === 'furigana' && 'フリガナ'}
-                {translationResult.option === 'definition' && '定義'}
-              </div>
-              <div className="translation-text">{translationResult.translated}</div>
-              <button
-                className="close-translation"
-                onClick={() => setTranslationResult(null)}
-              >
-                ×
-              </button>
-            </div>
-          )}
-
-          <div
-            className="document-editor"
-            contentEditable
-            suppressContentEditableWarning
-            ref={mainTextRef}
-            onInput={handleEditorInput}
-            data-placeholder="ここにテキストを入力または貼り付けてください..."
-          />
+          <div className="split-view-container">
+            <TranslationSplitView
+              original={translationResult?.originalText || documentText}
+              translated={translationResult?.translatedText || ''}
+              onOriginalChange={handleOriginalChange}
+              onTranslatedChange={handleTranslatedChange}
+            />
+          </div>
 
           {dictionaryPopup.isVisible && (
             <>

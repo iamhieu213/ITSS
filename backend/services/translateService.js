@@ -1,6 +1,17 @@
 // services/translateService.js
 import { GoogleGenerativeAI } from "@google/generative-ai";
+
+// Utility to normalize whitespace: collapse multiple spaces/tabs/newlines into a single space and trim
 import { v2 as GoogleTranslate } from "@google-cloud/translate";
+
+function cleanWhitespace(text) {
+  if (!text) return "";
+  return text
+    .split("\n")
+    .map((line) => line.replace(/[ \t]+/g, " ").trim())
+    .join("\n")
+    .trim();
+}
 
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
 
@@ -61,33 +72,62 @@ ${text}
 `.trim();
 };
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const withRetry = async (fn, maxRetries = 3, initialDelay = 1000) => {
+  let lastError;
+  for (let i = 0; i < maxRetries; i++) {
+    try {
+      return await fn();
+    } catch (error) {
+      lastError = error;
+      // Nếu lỗi là do quá tải (503) hoặc rate limit (429), thử lại
+      const isRetryable =
+        error.message?.includes("503") ||
+        error.message?.includes("overloaded") ||
+        error.message?.includes("429") ||
+        error.message?.includes("quota");
+
+      if (!isRetryable || i === maxRetries - 1) break;
+
+      const delay = initialDelay * Math.pow(2, i); // Exponential backoff
+      console.warn(`Gemini overloaded, retrying in ${delay}ms (attempt ${i + 1}/${maxRetries})...`);
+      await sleep(delay);
+    }
+  }
+  throw lastError;
+};
+
 const translateWithGemini = async (text, from, to, mode) => {
-  const model = genAI.getGenerativeModel({
-    model: "gemini-2.5-flash-lite",
+  return await withRetry(async () => {
+    const model = genAI.getGenerativeModel({
+      model: "gemini-2.5-flash-lite",
+    });
+
+    const prompt = buildGeminiPrompt(text, from, to, mode);
+
+    const result = await model.generateContent({
+      contents: [
+        {
+          role: "user",
+          parts: [{ text: prompt }],
+        },
+      ],
+    });
+
+    const response = await result.response;
+    const translated = (await response.text())?.trim() || "";
+    const cleaned = cleanWhitespace(translated);
+
+    return {
+      originalText: text,
+      translatedText: cleaned,
+      from,
+      to,
+      provider: "gemini-2.5-flash-lite",
+      mode,
+    };
   });
-
-  const prompt = buildGeminiPrompt(text, from, to, mode);
-
-  const result = await model.generateContent({
-    contents: [
-      {
-        role: "user",
-        parts: [{ text: prompt }],
-      },
-    ],
-  });
-
-  const response = await result.response;
-  const translated = (await response.text())?.trim() || "";
-
-  return {
-    originalText: text,
-    translatedText: translated,
-    from,
-    to,
-    provider: "gemini-2.5-flash-lite",
-    mode,
-  };
 };
 
 const translateWithGoogle = async (text, from, to) => {
@@ -107,7 +147,7 @@ const translateWithGoogle = async (text, from, to) => {
 
     return {
       originalText: text,
-      translatedText: translatedText?.trim() || "",
+      translatedText: cleanWhitespace(translatedText) || "",
       from,
       to,
       provider: "google-translate",
@@ -133,29 +173,34 @@ export const translateTextService = async (
   mode = "translate",
   provider = "gemini"
 ) => {
-  try {
-    if (provider === "google") {
-      try {
-        return await translateWithGoogle(text, from, to);
-      } catch (googleError) {
-        // Nếu Google Translate không khả dụng, fallback sang Gemini
-        console.warn("Google Translate failed, falling back to Gemini:", googleError.message);
-        if (!process.env.GOOGLE_TRANSLATE_KEY || googleError.message?.includes("cấu hình")) {
-          console.log("Using Gemini as fallback for Google Translate");
-          return await translateWithGemini(text, from, to, mode);
-        }
-        // Nếu là lỗi khác (API, quota), vẫn throw để người dùng biết
-        throw googleError;
-      }
-    }
+  const providers = provider === "google" ? ["google", "gemini"] : ["gemini", "google"];
+  let lastError;
 
-    return await translateWithGemini(text, from, to, mode);
-  } catch (error) {
-    console.error(`Translate error (${provider}):`, error);
-    throw new Error(
-      provider === "google"
-        ? `Failed to translate text with Google Translate: ${error.message}`
-        : `Failed to translate text with Gemini: ${error.message}`
-    );
+  for (const p of providers) {
+    try {
+      if (p === "google") {
+        if (!process.env.GOOGLE_TRANSLATE_KEY || !googleTranslateClient) {
+          if (provider === "google") throw new Error("Google Translate chưa được cấu hình.");
+          continue; // Bỏ qua nếu là fallback
+        }
+        return await translateWithGoogle(text, from, to);
+      } else {
+        return await translateWithGemini(text, from, to, mode);
+      }
+    } catch (error) {
+      lastError = error;
+      console.warn(`${p} failed, trying next provider if available. Error: ${error.message}`);
+      // Nếu là lỗi cấu hình thì bỏ qua luôn để thử provider khác
+      if (error.message?.includes("cấu hình") || error.message?.includes("chưa được khởi tạo")) {
+        continue;
+      }
+      // Nếu là lỗi API nhưng vẫn còn provider khác, tiếp tục
+    }
   }
+
+  // Nếu tất cả đều thất bại
+  console.error(`All translation providers failed.`);
+  throw new Error(
+    `Translation failed after trying ${providers.join(" and ")}. Last error: ${lastError?.message}`
+  );
 };

@@ -152,6 +152,7 @@ export const translateFileController = async (req, res, next) => {
       to = "vi",
       mode = "translate",
       provider = "gemini",
+      saveHistory = false, // Mặc định không lưu cho file để tránh rác history
     } = req.body;
 
     if (!file) {
@@ -219,19 +220,20 @@ export const translateFileController = async (req, res, next) => {
       provider
     );
 
-    // Lưu lịch sử nếu người dùng đã đăng nhập
+    // Lưu lịch sử nếu được yêu cầu (saveHistory = true)
     await maybeSaveHistory({
       userId: req.user?.id,
       sourceText: fileText,
       translatedText: result.translatedText,
       sourceLanguage: from,
       targetLanguage: to,
-      translationType: "FILE", // Phân biệt với POPUP (dictionary) và OCR (image)
+      translationType: "FILE", 
       fileInfo: {
         fileName: file.originalname,
         fileType: file.mimetype,
         fileUrl: undefined,
       },
+      saveHistory,
     });
 
     res.json({
@@ -241,6 +243,7 @@ export const translateFileController = async (req, res, next) => {
         size: file.size,
         from,
         to,
+        originalText: fileText,
         translatedText: result.translatedText,
         provider: result.provider,
         mode: result.mode,

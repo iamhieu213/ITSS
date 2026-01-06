@@ -36,7 +36,7 @@ const TranslationHistorySchema = new mongoose.Schema(
 
     translationType: {
       type: String,
-      enum: ["OCR", "POPUP", "GOOGLE"],
+      enum: ["OCR", "POPUP", "GOOGLE", "FILE"],
       required: true,
       index: true,
     },
